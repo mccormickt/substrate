@@ -678,6 +678,43 @@ func fetchOnce(ctx context.Context, client *http.Client, url string) error {
 	return nil
 }
 
+// identity reports the process's UID, GID, supplementary groups, cwd, and
+// effective capability mask.
+func identity(w http.ResponseWriter, _ *http.Request) {
+	type identityResponse struct {
+		UID    int    `json:"uid"`
+		GID    int    `json:"gid"`
+		Groups []int  `json:"groups"`
+		Cwd    string `json:"cwd"`
+		CapEff string `json:"capEff"`
+		Error  string `json:"error,omitempty"`
+	}
+	resp := identityResponse{UID: os.Getuid(), GID: os.Getgid(), Groups: []int{}}
+	if groups, err := os.Getgroups(); err == nil {
+		if len(groups) > 0 {
+			resp.Groups = groups
+		}
+	} else {
+		resp.Error += "getgroups: " + err.Error() + "; "
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		resp.Cwd = cwd
+	} else {
+		resp.Error += "getwd: " + err.Error() + "; "
+	}
+	if status, err := os.ReadFile(procStatus); err == nil {
+		for line := range strings.Lines(string(status)) {
+			if v, ok := strings.CutPrefix(line, "CapEff:"); ok {
+				resp.CapEff = strings.TrimSpace(v)
+				break
+			}
+		}
+	} else {
+		resp.Error += "reading " + procStatus + ": " + err.Error() + "; "
+	}
+	writeJSON(w, resp)
+}
+
 func main() {
 	if len(os.Args) == 4 && os.Args[1] == "filesystem-child" {
 		if err := filesystemChild(os.Args[2], os.Args[3]); err != nil {
@@ -711,6 +748,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/whoami", whoami)
+	mux.HandleFunc("/identity", identity)
 	mux.HandleFunc("/fetch", fetch)
 	mux.HandleFunc("/readfile", readfile)
 	mux.HandleFunc("/writefile", writefile)

@@ -23,12 +23,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/e2e"
 	"go.ate.dev/substrate/internal/resources"
+	"google.golang.org/protobuf/proto"
 )
 
 // statResponse mirrors the probe's /stat payload.
@@ -203,6 +207,146 @@ func TestImageUserAndWorkdir(t *testing.T) {
 	if got.WriteError != "" {
 		t.Errorf("creating a file in the WORKDIR, /tmp, or /dev/shm as the image's USER: %s", got.WriteError)
 	}
+
+	// Verify explicit run_as_user=0 overrides a non-root image USER.
+	t.Run("explicit root override", func(t *testing.T) {
+		rootRef := createSecurityContextActor(t, ctx, clients, templates[0], "imagefs-user-root", &ateapi.SecurityContext{
+			RunAsUser:  proto.Int64(0),
+			RunAsGroup: proto.Int64(0),
+		})
+		if _, err := e2e.ResumeActorAwaitCapacity(t, ctx, clients, &ateapi.ResumeActorRequest{Actor: rootRef}); err != nil {
+			t.Fatalf("ResumeActor %q: %v", rootRef.Name, err)
+		}
+		got := probeIdentity(t, ctx, rc, rootRef)
+		if got.Error != "" {
+			t.Errorf("probe reported an error reading its identity: %s", got.Error)
+		}
+		if got.UID != 0 || got.GID != 0 {
+			t.Errorf("process runs as %d:%d, want 0:0 with run_as_user=0, run_as_group=0", got.UID, got.GID)
+		}
+		if capEff, err := strconv.ParseUint(got.CapEff, 16, 64); err != nil || capEff == 0 {
+			t.Errorf("CapEff = %q, want non-zero default capabilities for root", got.CapEff)
+		}
+		if got.Cwd != nonrootWorkdir {
+			t.Errorf("working directory = %q, want the image's WORKDIR %q", got.Cwd, nonrootWorkdir)
+		}
+	})
+}
+
+// TestSecurityContextUserAndGroup asserts that ActorTemplate securityContext
+// user/group controls override a root-default image to run as a non-root UID,
+// primary GID, and supplemental groups, and that run_as_non_root refuses to
+// start a root-default image without a non-zero run_as_user.
+func TestSecurityContextUserAndGroup(t *testing.T) {
+	if _, err := e2e.CheckEnv("KO_DOCKER_REPO"); err != nil {
+		t.Fatalf("CheckEnv failed: %v", err)
+	}
+	ctx := context.Background()
+	clients := e2e.GetClients()
+
+	_, baseTmpl := e2e.DeployProbe(t, "imagefs-sc", e2e.WithoutGoldenSnapshot())
+
+	rc, err := e2e.NewRouterClient(t, ctx)
+	if err != nil {
+		t.Fatalf("NewRouterClient: %v", err)
+	}
+	defer rc.Close()
+
+	t.Run("nonroot override on root image", func(t *testing.T) {
+		ref := createSecurityContextActor(t, ctx, clients, baseTmpl, "sc-nonroot", &ateapi.SecurityContext{
+			RunAsUser:          proto.Int64(1000),
+			RunAsGroup:         proto.Int64(2000),
+			SupplementalGroups: []int64{3000, 4000},
+			RunAsNonRoot:       true,
+		})
+		if _, err := e2e.ResumeActorAwaitCapacity(t, ctx, clients, &ateapi.ResumeActorRequest{Actor: ref}); err != nil {
+			t.Fatalf("ResumeActor %q: %v", ref.Name, err)
+		}
+		got := probeIdentity(t, ctx, rc, ref)
+		if got.Error != "" {
+			t.Errorf("probe reported an error reading its identity: %s", got.Error)
+		}
+		if got.UID != 1000 || got.GID != 2000 {
+			t.Errorf("process runs as %d:%d, want 1000:2000", got.UID, got.GID)
+		}
+		for _, wantGid := range []int{3000, 4000} {
+			if !slices.Contains(got.Groups, wantGid) {
+				t.Errorf("supplementary groups = %v, want to contain %d", got.Groups, wantGid)
+			}
+		}
+		for _, g := range got.Groups {
+			if g != 2000 && g != 3000 && g != 4000 {
+				t.Errorf("supplementary groups = %v, unexpected group %d", got.Groups, g)
+				break
+			}
+		}
+		if capEff, err := strconv.ParseUint(got.CapEff, 16, 64); err != nil || capEff != 0 {
+			t.Errorf("CapEff = %q, want 0 for non-root process", got.CapEff)
+		}
+		if got.Cwd != "/" {
+			t.Errorf("working directory = %q, want /", got.Cwd)
+		}
+	})
+
+	t.Run("run_as_non_root rejects root image", func(t *testing.T) {
+		ref := createSecurityContextActor(t, ctx, clients, baseTmpl, "sc-reject-root", &ateapi.SecurityContext{
+			RunAsNonRoot: true,
+		})
+		if _, err := e2e.ResumeActorAwaitCapacity(t, ctx, clients, &ateapi.ResumeActorRequest{Actor: ref}); err == nil {
+			t.Fatalf("ResumeActor succeeded for root-default image with run_as_non_root=true, want an error")
+		}
+		actor, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{Actor: ref})
+		if err != nil {
+			t.Fatalf("GetActor %q: %v", ref.Name, err)
+		}
+		if got := actor.GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_CRASHED {
+			t.Errorf("actor state = %v, want ACTOR_STATE_CRASHED", got)
+		}
+		if msg := actor.GetStatus().GetCrash().GetMessage(); !strings.Contains(msg, "run_as_non_root") {
+			t.Errorf("crash message = %q, want it to mention run_as_non_root", msg)
+		}
+	})
+}
+
+// createSecurityContextActor clones baseTmpl with golden snapshots disabled and
+// the given SecurityContext, creates the template and an actor from it, and
+// registers cleanup for both.
+func createSecurityContextActor(t *testing.T, ctx context.Context, clients *e2e.Clients, baseTmpl *ateapi.ActorTemplate, name string, sc *ateapi.SecurityContext) *ateapi.ObjectRef {
+	t.Helper()
+	atespace := baseTmpl.GetMetadata().GetAtespace()
+	tmpl := proto.Clone(baseTmpl).(*ateapi.ActorTemplate)
+	tmpl.Metadata = &ateapi.ResourceMetadata{Atespace: atespace, Name: name + "-tmpl"}
+	tmpl.Status = nil
+	if tmpl.SnapshotConfig == nil {
+		tmpl.SnapshotConfig = &ateapi.SnapshotConfig{}
+	}
+	tmpl.SnapshotConfig.GoldenSnapshotConfig = &ateapi.GoldenSnapshotConfig{
+		Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED,
+	}
+	tmpl.Containers[0].SecurityContext = sc
+	if _, err := clients.SubstrateAPI.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: tmpl}); err != nil {
+		t.Fatalf("CreateActorTemplate %q: %v", tmpl.Metadata.Name, err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_, _ = clients.SubstrateAPI.DeleteActorTemplate(cleanupCtx, &ateapi.DeleteActorTemplateRequest{
+			ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: tmpl.Metadata.Name},
+		})
+	})
+	ref := &ateapi.ObjectRef{Atespace: atespace, Name: name + "-actor"}
+	if _, err := clients.SubstrateAPI.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: tmpl.Metadata.Name},
+	}}); err != nil {
+		t.Fatalf("CreateActor %q: %v", ref.Name, err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_, _ = clients.SubstrateAPI.DeleteActor(cleanupCtx, &ateapi.DeleteActorRequest{Actor: ref})
+	})
+	return ref
 }
 
 // stdinResponse mirrors the probe's /stdin payload.
