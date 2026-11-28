@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/validate"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 )
 
 func TestToGRPCStatusError(t *testing.T) {
@@ -709,5 +710,32 @@ func TestValidationErrorsRedactDebugRedactFields(t *testing.T) {
 	}
 	if got := errs[0].BadValue.(*ateapi.EnvVar).GetValue(); got != secret {
 		t.Errorf("caller's error list was modified: value = %q", got)
+	}
+}
+
+func TestValidateSecurityContextUser(t *testing.T) {
+	path := field.NewPath("security_context")
+	tests := []struct {
+		name         string
+		runAsUser    *int64
+		runAsNonRoot bool
+		wantErr      bool
+	}{
+		{name: "both unset"},
+		{name: "run_as_user=0 with run_as_non_root=false", runAsUser: ptr.To(int64(0)), runAsNonRoot: false},
+		{name: "run_as_user unset with run_as_non_root=true", runAsUser: nil, runAsNonRoot: true},
+		{name: "run_as_user=1000 with run_as_non_root=true", runAsUser: ptr.To(int64(1000)), runAsNonRoot: true},
+		{name: "run_as_user=0 with run_as_non_root=true", runAsUser: ptr.To(int64(0)), runAsNonRoot: true, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := ValidateSecurityContextUser(path, tt.runAsUser, tt.runAsNonRoot)
+			if (len(errs) > 0) != tt.wantErr {
+				t.Fatalf("ValidateSecurityContextUser() = %v, wantErr %v", errs, tt.wantErr)
+			}
+			if tt.wantErr && errs[0].Field != "security_context.run_as_user" {
+				t.Errorf("error field = %q, want security_context.run_as_user", errs[0].Field)
+			}
+		})
 	}
 }

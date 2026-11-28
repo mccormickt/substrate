@@ -1401,7 +1401,7 @@ message Container {
   repeated VolumeMount volume_mounts = 7;
 
   // security_context adjusts the container's security settings. Unset leaves
-  // the default capability set.
+  // the image's `USER` and the default capability set.
   //
   // +k8s:optional
   SecurityContext security_context = 8;
@@ -1415,11 +1415,48 @@ message Container {
 
 // SecurityContext holds security settings for a container's process,
 // modeling a subset of the Kubernetes container securityContext.
+//
+// +k8s:customValidation # run_as_non_root cannot be combined with run_as_user=0
 message SecurityContext {
   // capabilities adjusts the Linux capabilities of the container's process.
   //
   // +k8s:optional
   Capabilities capabilities = 1;
+
+  // run_as_user is the UID to run the container's process as. Overrides the
+  // image's `USER`. Explicit `0` runs as root; unset falls back to the image's
+  // `USER`.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:maximum=2147483647
+  optional int64 run_as_user = 2;
+
+  // run_as_group is the primary GID to run the container's process as.
+  // Overrides the primary GID from the image's `USER` or `/etc/passwd` entry.
+  // Explicit `0` runs as GID `0`; unset derives the GID from the user.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:maximum=2147483647
+  optional int64 run_as_group = 3;
+
+  // supplemental_groups lists additional GIDs applied to the container's
+  // process, merged with any `/etc/group` memberships for the resolved user.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=64
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minimum=0
+  // +k8s:eachVal=+k8s:maximum=2147483647
+  repeated int64 supplemental_groups = 4;
+
+  // run_as_non_root requires the container's process to run as a non-root
+  // user (UID != `0`). Rejected at admission when combined with
+  // `run_as_user` = `0`, and at container start if the resolved UID is `0`.
+  //
+  // +k8s:optional
+  bool run_as_non_root = 5;
 }
 
 // Capabilities adjusts a container's Linux capabilities relative to the

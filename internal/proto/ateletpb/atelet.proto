@@ -862,9 +862,31 @@ message Container {
 }
 
 // SecurityContext holds security settings for a container's process.
+//
+// +k8s:customValidation # run_as_non_root cannot be combined with run_as_user=0
 message SecurityContext {
   // +k8s:optional
   Capabilities capabilities = 1;
+
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:maximum=2147483647
+  optional int64 run_as_user = 2;
+
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:maximum=2147483647
+  optional int64 run_as_group = 3;
+
+  // +k8s:optional
+  // +k8s:maxItems=64
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minimum=0
+  // +k8s:eachVal=+k8s:maximum=2147483647
+  repeated int64 supplemental_groups = 4;
+
+  // +k8s:optional
+  bool run_as_non_root = 5;
 }
 
 // Capabilities adjusts a container's Linux capabilities relative to the default

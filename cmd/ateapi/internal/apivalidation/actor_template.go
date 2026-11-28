@@ -156,6 +156,13 @@ func ValidateCustom_SnapshotConfig_StorageLocation(_ context.Context, _ operatio
 	return nil
 }
 
+func ValidateCustom_SecurityContext(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ *ateapi.SecurityContext) field.ErrorList {
+	if value == nil {
+		return nil
+	}
+	return resources.ValidateSecurityContextUser(fldPath, value.RunAsUser, value.RunAsNonRoot)
+}
+
 func ValidateCustom_Capabilities_Add(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ []string) field.ErrorList {
 	return resources.ValidateAddCapabilities(fldPath, value)
 }

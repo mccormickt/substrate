@@ -73,6 +73,13 @@ func ValidateCustom_Container_VolumeMounts(_ context.Context, _ operation.Operat
 	return resources.ValidateNestedMountPaths(fldPath, paths)
 }
 
+func ValidateCustom_SecurityContext(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ *ateletpb.SecurityContext) field.ErrorList {
+	if value == nil {
+		return nil
+	}
+	return resources.ValidateSecurityContextUser(fldPath, value.RunAsUser, value.RunAsNonRoot)
+}
+
 func ValidateCustom_Capabilities_Add(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ []string) field.ErrorList {
 	return resources.ValidateAddCapabilities(fldPath, value)
 }

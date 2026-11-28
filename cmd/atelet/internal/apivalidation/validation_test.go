@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"go.ate.dev/substrate/internal/proto/ateletpb"
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/operation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -1843,6 +1844,40 @@ func TestValidateContainer(t *testing.T) {
 			name: "capabilities: duplicate rejected by the set",
 			obj:  caps([]string{"SETUID", "SETUID"}, nil),
 			want: field.ErrorList{field.Duplicate(capsPath.Child("add").Index(1), nil)},
+		}, {
+			name: "valid user and group settings",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{
+					RunAsUser:          proto.Int64(1000),
+					RunAsGroup:         proto.Int64(2000),
+					SupplementalGroups: []int64{44, 100},
+					RunAsNonRoot:       true,
+				}
+			}),
+		}, {
+			name: "run_as_user negative rejected",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{RunAsUser: proto.Int64(-1)}
+			}),
+			want: field.ErrorList{field.Invalid(field.NewPath("security_context", "run_as_user"), nil, "").WithOrigin("minimum")},
+		}, {
+			name: "run_as_group above int32 max rejected",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{RunAsGroup: proto.Int64(2147483648)}
+			}),
+			want: field.ErrorList{field.Invalid(field.NewPath("security_context", "run_as_group"), nil, "").WithOrigin("maximum")},
+		}, {
+			name: "supplemental_groups duplicate rejected",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{SupplementalGroups: []int64{44, 44}}
+			}),
+			want: field.ErrorList{field.Duplicate(field.NewPath("security_context", "supplemental_groups").Index(1), nil)},
+		}, {
+			name: "run_as_non_root conflicts with run_as_user=0",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{RunAsUser: proto.Int64(0), RunAsNonRoot: true}
+			}),
+			want: field.ErrorList{field.Invalid(field.NewPath("security_context", "run_as_user"), nil, "")},
 		},
 
 		// Resources.

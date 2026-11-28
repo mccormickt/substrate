@@ -466,6 +466,14 @@ func ValidateDropCapabilities(fldPath *field.Path, caps []string) field.ErrorLis
 	return errs
 }
 
+// ValidateSecurityContextUser rejects conflicting user/group security settings.
+func ValidateSecurityContextUser(fldPath *field.Path, runAsUser *int64, runAsNonRoot bool) field.ErrorList {
+	if runAsNonRoot && runAsUser != nil && *runAsUser == 0 {
+		return field.ErrorList{field.Invalid(fldPath.Child("run_as_user"), *runAsUser, "must be non-zero when run_as_non_root is true")}
+	}
+	return nil
+}
+
 // validateCapabilityName rejects names too long or spelled with "CAP_".
 func validateCapabilityName(p *field.Path, c string) *field.Error {
 	switch {
