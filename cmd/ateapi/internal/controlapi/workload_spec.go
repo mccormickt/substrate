@@ -16,9 +16,11 @@ package controlapi
 
 import (
 	"fmt"
+	"slices"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
+	"google.golang.org/protobuf/proto"
 )
 
 // toAteletResources copies declared limits into atelet's form. Returns nil
@@ -223,14 +225,29 @@ func toAteletWakeupProbe(in *ateapi.WakeupProbe) *ateletpb.WakeupProbe {
 // ateletpb wire type. Returns nil when the source is nil or carries nothing,
 // so containers that set no security settings stay unchanged on the wire.
 func toAteletSecurityContext(in *ateapi.SecurityContext) *ateletpb.SecurityContext {
-	caps := in.GetCapabilities()
-	if caps == nil || (len(caps.GetAdd()) == 0 && len(caps.GetDrop()) == 0) {
+	if in == nil {
 		return nil
 	}
-	return &ateletpb.SecurityContext{
-		Capabilities: &ateletpb.Capabilities{
-			Add:  caps.GetAdd(),
-			Drop: caps.GetDrop(),
-		},
+	out := ateletpb.SecurityContext{
+		RunAsNonRoot: in.RunAsNonRoot,
 	}
+	if caps := in.GetCapabilities(); len(caps.GetAdd()) > 0 || len(caps.GetDrop()) > 0 {
+		out.Capabilities = &ateletpb.Capabilities{
+			Add:  slices.Clone(caps.GetAdd()),
+			Drop: slices.Clone(caps.GetDrop()),
+		}
+	}
+	if in.RunAsUser != nil {
+		out.RunAsUser = proto.Int64(*in.RunAsUser)
+	}
+	if in.RunAsGroup != nil {
+		out.RunAsGroup = proto.Int64(*in.RunAsGroup)
+	}
+	if len(in.SupplementalGroups) > 0 {
+		out.SupplementalGroups = slices.Clone(in.SupplementalGroups)
+	}
+	if out.Capabilities == nil && out.RunAsUser == nil && out.RunAsGroup == nil && len(out.SupplementalGroups) == 0 && !out.RunAsNonRoot {
+		return nil
+	}
+	return &out
 }

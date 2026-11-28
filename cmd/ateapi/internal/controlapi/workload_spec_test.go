@@ -20,6 +20,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 )
 
@@ -489,6 +490,18 @@ func TestWorkloadSpecFromActorTemplatePropagatesSecurityContext(t *testing.T) {
 						Add:  []string{"SETUID"},
 						Drop: []string{"ALL"},
 					},
+					RunAsUser:          proto.Int64(1000),
+					RunAsGroup:         proto.Int64(2000),
+					SupplementalGroups: []int64{44, 100},
+					RunAsNonRoot:       true,
+				},
+			},
+			{
+				Name:  "explicit-root",
+				Image: "root",
+				SecurityContext: &ateapi.SecurityContext{
+					RunAsUser:  proto.Int64(0),
+					RunAsGroup: proto.Int64(0),
 				},
 			},
 			{
@@ -496,7 +509,7 @@ func TestWorkloadSpecFromActorTemplatePropagatesSecurityContext(t *testing.T) {
 				Image: "side",
 			},
 			{
-				// An empty capabilities block asks for no adjustment, so
+				// An empty securityContext asks for no adjustment, so
 				// nothing is put on the wire for it.
 				Name:            "empty",
 				Image:           "third",
@@ -518,6 +531,18 @@ func TestWorkloadSpecFromActorTemplatePropagatesSecurityContext(t *testing.T) {
 						Add:  []string{"SETUID"},
 						Drop: []string{"ALL"},
 					},
+					RunAsUser:          proto.Int64(1000),
+					RunAsGroup:         proto.Int64(2000),
+					SupplementalGroups: []int64{44, 100},
+					RunAsNonRoot:       true,
+				},
+			},
+			{
+				Name:  "explicit-root",
+				Image: "root",
+				SecurityContext: &ateletpb.SecurityContext{
+					RunAsUser:  proto.Int64(0),
+					RunAsGroup: proto.Int64(0),
 				},
 			},
 			{
