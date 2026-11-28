@@ -2276,7 +2276,7 @@ func (s *Atelet) prepareOCIBundles(
 			if err != nil {
 				return fmt.Errorf("while resolving process args for container %q: %w", ctr.GetName(), err)
 			}
-			user, err := resolveImageUser(img)
+			user, err := resolveContainerUser(img, ctr.GetSecurityContext())
 			if err != nil {
 				return fmt.Errorf("while resolving user for container %q: %w", ctr.GetName(), err)
 			}

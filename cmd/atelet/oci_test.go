@@ -16,14 +16,17 @@ package main
 
 import (
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"go.ate.dev/substrate/internal/imagecache"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 )
 
@@ -223,6 +226,138 @@ func TestResolveUser(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.want, got, protocmp.Transform()); err == nil && diff != "" {
 				t.Errorf("resolveUser(%q) mismatch (-want +got):\n%s", tc.user, diff)
+			}
+		})
+	}
+}
+
+func TestResolveContainerUser(t *testing.T) {
+	const passwd = "root:x:0:0:root:/root:/bin/sh\n" +
+		"jovyan:x:1000:100::/home/jovyan:/bin/bash\n" +
+		"nonroot:x:65532:65532::/home/nonroot:/sbin/nologin\n"
+	const group = "root:x:0:\n" +
+		"users:x:100:\n" +
+		"nonroot:x:65532:\n" +
+		"video:x:44:nonroot,jovyan\n" +
+		"audio:x:29:nonroot\n"
+
+	etcLayer := t.TempDir()
+	if err := os.MkdirAll(etcLayer+"/fs/etc", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(etcLayer+"/fs/etc/passwd", []byte(passwd), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(etcLayer+"/fs/etc/group", []byte(group), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name      string
+		imageUser string
+		withEtc   bool
+		sc        *ateletpb.SecurityContext
+		want      *ateworkerpb.ProcessUser
+		wantErr   bool
+	}{
+		{
+			name: "unset sc and no image USER returns nil",
+		},
+		{
+			name: "run_as_user on root image without passwd",
+			sc:   &ateletpb.SecurityContext{RunAsUser: proto.Int64(1000)},
+			want: &ateworkerpb.ProcessUser{Uid: 1000},
+		},
+		{
+			name:    "run_as_user takes passwd login group and memberships",
+			withEtc: true,
+			sc:      &ateletpb.SecurityContext{RunAsUser: proto.Int64(1000)},
+			want:    &ateworkerpb.ProcessUser{Uid: 1000, Gid: 100, AdditionalGids: []uint32{44}},
+		},
+		{
+			name:    "run_as_user and run_as_group overrides primary gid and keeps memberships",
+			withEtc: true,
+			sc:      &ateletpb.SecurityContext{RunAsUser: proto.Int64(1000), RunAsGroup: proto.Int64(2000)},
+			want:    &ateworkerpb.ProcessUser{Uid: 1000, Gid: 2000, AdditionalGids: []uint32{44}},
+		},
+		{
+			name:      "explicit run_as_user=0 overrides nonroot image USER",
+			imageUser: "nonroot",
+			withEtc:   true,
+			sc:        &ateletpb.SecurityContext{RunAsUser: proto.Int64(0)},
+			want:      &ateworkerpb.ProcessUser{Uid: 0, Gid: 0},
+		},
+		{
+			name:      "run_as_user overrides unresolvable image USER",
+			imageUser: "nobody",
+			withEtc:   true,
+			sc:        &ateletpb.SecurityContext{RunAsUser: proto.Int64(1001), RunAsGroup: proto.Int64(2001)},
+			want:      &ateworkerpb.ProcessUser{Uid: 1001, Gid: 2001},
+		},
+		{
+			name:      "run_as_group alone overrides image USER primary gid",
+			imageUser: "nonroot",
+			withEtc:   true,
+			sc:        &ateletpb.SecurityContext{RunAsGroup: proto.Int64(2000)},
+			want:      &ateworkerpb.ProcessUser{Uid: 65532, Gid: 2000, AdditionalGids: []uint32{44, 29}},
+		},
+		{
+			name: "run_as_group alone on root image sets gid",
+			sc:   &ateletpb.SecurityContext{RunAsGroup: proto.Int64(2000)},
+			want: &ateworkerpb.ProcessUser{Uid: 0, Gid: 2000},
+		},
+		{
+			name:      "supplemental_groups merges and deduplicates with image groups",
+			imageUser: "nonroot",
+			withEtc:   true,
+			sc:        &ateletpb.SecurityContext{SupplementalGroups: []int64{44, 3000, 4000}},
+			want:      &ateworkerpb.ProcessUser{Uid: 65532, Gid: 65532, AdditionalGids: []uint32{44, 29, 3000, 4000}},
+		},
+		{
+			name:    "run_as_non_root rejects root image with no run_as_user",
+			sc:      &ateletpb.SecurityContext{RunAsNonRoot: true},
+			wantErr: true,
+		},
+		{
+			name:      "run_as_non_root rejects image USER root",
+			imageUser: "root",
+			withEtc:   true,
+			sc:        &ateletpb.SecurityContext{RunAsNonRoot: true},
+			wantErr:   true,
+		},
+		{
+			name:      "run_as_non_root accepts nonroot image USER",
+			imageUser: "nonroot",
+			withEtc:   true,
+			sc:        &ateletpb.SecurityContext{RunAsNonRoot: true},
+			want:      &ateworkerpb.ProcessUser{Uid: 65532, Gid: 65532, AdditionalGids: []uint32{44, 29}},
+		},
+		{
+			name: "run_as_non_root accepts root image with non-zero run_as_user",
+			sc:   &ateletpb.SecurityContext{RunAsUser: proto.Int64(1000), RunAsNonRoot: true},
+			want: &ateworkerpb.ProcessUser{Uid: 1000},
+		},
+		{
+			name:      "run_as_non_root rejects explicit run_as_user=0",
+			imageUser: "nonroot",
+			withEtc:   true,
+			sc:        &ateletpb.SecurityContext{RunAsUser: proto.Int64(0), RunAsNonRoot: true},
+			wantErr:   true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			img := &imagecache.Image{Config: v1.Config{User: tc.imageUser}}
+			if tc.withEtc {
+				img.LayerDirs = []string{etcLayer}
+			}
+			got, err := resolveContainerUser(img, tc.sc)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("resolveContainerUser() = %v, %v; wantErr %v", got, err, tc.wantErr)
+			}
+			if diff := cmp.Diff(tc.want, got, protocmp.Transform()); err == nil && diff != "" {
+				t.Errorf("resolveContainerUser() mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}

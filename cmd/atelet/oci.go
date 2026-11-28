@@ -23,7 +23,9 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -270,13 +272,49 @@ func resolveProcessArgs(imageCfg *v1.Config, command, args []string) ([]string, 
 	return argv, nil
 }
 
-// resolveImageUser resolves the image's USER against the image's own
-// /etc/passwd and /etc/group, either of which may be absent. No USER is root,
-// reported as nil.
-func resolveImageUser(img *imagecache.Image) (*ateworkerpb.ProcessUser, error) {
-	if img.Config.User == "" {
-		return nil, nil
+// resolveContainerUser resolves the container's process identity by merging
+// SecurityContext user/group overrides onto the image's USER (resolved against
+// the image's optional /etc/passwd and /etc/group). Nil means default root
+// with no overrides.
+func resolveContainerUser(img *imagecache.Image, sc *ateletpb.SecurityContext) (*ateworkerpb.ProcessUser, error) {
+	userSpec := img.Config.User
+	if sc != nil && sc.RunAsUser != nil {
+		userSpec = strconv.FormatInt(*sc.RunAsUser, 10)
 	}
+	var identity *ateworkerpb.ProcessUser
+	if userSpec != "" {
+		var err error
+		identity, err = resolveImageUser(img, userSpec)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if sc == nil {
+		return identity, nil
+	}
+	if sc.RunAsGroup != nil || len(sc.SupplementalGroups) > 0 {
+		if identity == nil {
+			identity = &ateworkerpb.ProcessUser{}
+		}
+		if sc.RunAsGroup != nil {
+			identity.Gid = uint32(*sc.RunAsGroup)
+		}
+		for _, g := range sc.SupplementalGroups {
+			gid := uint32(g)
+			if !slices.Contains(identity.AdditionalGids, gid) {
+				identity.AdditionalGids = append(identity.AdditionalGids, gid)
+			}
+		}
+	}
+	if sc.RunAsNonRoot && identity.GetUid() == 0 {
+		return nil, fmt.Errorf("container has run_as_non_root set, but resolved UID is 0")
+	}
+	return identity, nil
+}
+
+// resolveImageUser resolves userSpec against the image's own /etc/passwd and
+// /etc/group, either of which may be absent.
+func resolveImageUser(img *imagecache.Image, userSpec string) (*ateworkerpb.ProcessUser, error) {
 	passwd, err := readOptionalImageFile(img, "etc/passwd")
 	if err != nil {
 		return nil, err
@@ -285,7 +323,7 @@ func resolveImageUser(img *imagecache.Image) (*ateworkerpb.ProcessUser, error) {
 	if err != nil {
 		return nil, err
 	}
-	return resolveUser(img.Config.User, passwd, group)
+	return resolveUser(userSpec, passwd, group)
 }
 
 // readOptionalImageFile returns a nil reader for a file the image lacks.

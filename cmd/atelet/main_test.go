@@ -53,6 +53,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -301,6 +302,35 @@ func TestPrepareOCIBundlesResolvesUsers(t *testing.T) {
 	spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{Name: "app", Image: unresolvable}}}
 	if _, err := s.prepareOCIBundles(t.Context(), "actor-uid-2", resources.ActorRef{}, spec); err == nil {
 		t.Error("prepareOCIBundles succeeded with a USER the image has no passwd entry for, want an error")
+	}
+
+	rootImg := pushTestImageWithConfig(t, host+"/rootapp:v1", v1.Config{Cmd: []string{"/bin/app"}}, etc...)
+	spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{
+		Name:  "app",
+		Image: rootImg,
+		SecurityContext: &ateletpb.SecurityContext{
+			RunAsUser:          proto.Int64(65532),
+			RunAsGroup:         proto.Int64(2000),
+			SupplementalGroups: []int64{3000},
+			RunAsNonRoot:       true,
+		},
+	}}}
+	got, err = s.prepareOCIBundles(t.Context(), "actor-uid-3", resources.ActorRef{}, spec)
+	if err != nil {
+		t.Fatalf("prepareOCIBundles with SecurityContext override: %v", err)
+	}
+	wantOverride := &ateworkerpb.ProcessUser{Uid: 65532, Gid: 2000, AdditionalGids: []uint32{44, 3000}}
+	if diff := cmp.Diff(wantOverride, got[0].GetUser(), protocmp.Transform()); diff != "" {
+		t.Errorf("override user mismatch (-want +got):\n%s", diff)
+	}
+
+	spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{
+		Name:            "app",
+		Image:           rootImg,
+		SecurityContext: &ateletpb.SecurityContext{RunAsNonRoot: true},
+	}}}
+	if _, err := s.prepareOCIBundles(t.Context(), "actor-uid-4", resources.ActorRef{}, spec); err == nil {
+		t.Error("prepareOCIBundles succeeded for root image with run_as_non_root=true, want an error")
 	}
 }
 
